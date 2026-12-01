@@ -1,4 +1,4 @@
-"""Observation ordering and staged database publication contracts."""
+"""Observation ordering and database publication contracts."""
 import json
 from pathlib import Path
 
@@ -25,8 +25,8 @@ def test_conflicting_same_time_result_and_missing_clock_are_rejected(tmp_path):
     assert json.loads((tmp_path / PATH).read_text()) == snapshot
 
 
-def test_youtube_keeps_manual_trigger_with_staged_primary_and_pause_gate():
+def test_youtube_keeps_manual_trigger_and_publishes_only_to_the_database():
     text = (Path(__file__).resolve().parents[1] / ".github/workflows/collect.yml").read_text()
     assert "workflow_dispatch:" in text and "  schedule:" not in text
-    assert "if: vars.RADAR_DATABASE_MIGRATION_PAUSE != '1'" in text
-    assert "RADAR_DATABASE_PRIMARY: ${{ vars.RADAR_DATABASE_PRIMARY || '0' }}" in text
+    assert "TURSO_DATABASE_URL" in text and "TURSO_AUTH_TOKEN" in text
+    assert "FRONTEND_REPO_TOKEN" not in text and "RADAR_DATABASE" not in text

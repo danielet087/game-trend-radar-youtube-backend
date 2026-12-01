@@ -1,6 +1,6 @@
 # Game Trend Radar — YouTube 獨立後端
 
-從主後端拆出的 YouTube 收集器，具備自己的 Python 依賴、測試、GitHub Actions 與 Secrets。只發布前端 `data/youtube_live.json`。
+從主後端拆出的 YouTube 收集器，具備自己的 Python 依賴、測試、GitHub Actions 與 Secrets。只發布前端資料裡的 `data/youtube_live.json`，寫進資料庫（Turso），網站從資料庫讀。
 
 ## 執行狀態
 
@@ -13,9 +13,9 @@
 | Secret | 用途 |
 |---|---|
 | `YOUTUBE_API_KEY` | YouTube Data API v3 金鑰 |
-| `FRONTEND_REPO_TOKEN` | 將本平台 JSON 寫入 `danielet087/game-trend-radar`；fine-grained token 僅選該前端 Repo，Contents: Read and write |
+| `TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN` | 寫入資料庫（各後端共用同一組） |
 
-本專案不附帶或移轉任何 Secret 值。內建 `GITHUB_TOKEN` 不能取代跨 Repo 的 `FRONTEND_REPO_TOKEN`。缺少平台憑證時會明確跳過；缺少發布 Token 時只保存 2 天的 JSON artifact，前端不改動。
+本專案不附帶或移轉任何 Secret 值。缺少 YouTube 金鑰時會明確跳過；缺少資料庫憑證時發布步驟失敗，收集結果只保存在 2 天的 JSON artifact，網站資料不變。
 
 ## 本機使用
 
@@ -27,13 +27,13 @@ python -m pytest -q
 python -m scripts.update_youtube --search-calls 2 --output output/youtube_live.json
 ```
 
-先在執行環境設定 `YOUTUBE_API_KEY`。`.env.example` 只列名稱；程式不會自動讀取 `.env`。本機收集不需要發布 Token，只有執行 `bash scripts/publish_frontend.sh` 才需要。
+先在執行環境設定 `YOUTUBE_API_KEY`。`.env.example` 只列名稱；程式不會自動讀取 `.env`。本機收集不需要資料庫憑證，只有執行 `bash scripts/publish_frontend.sh` 發布時才需要。
 
 ## 與其他後端的關係
 
 YouTube 會讀取前端已發布的 Twitch JSON，作為額外遊戲名稱字典；這是可缺省的公開資料，不會呼叫 Twitch API，也不需要 Twitch Secrets。Twitch JSON 缺失時仍能用 Steam 字典和 YouTube 搜尋執行。
 
-發布前重新取得最新前端，只提交本平台一個 JSON；遇到其他後端同時發布時，重新套用到最新分支，最多重試 5 次，不使用 force push。API 或發布失敗時保留前端上一版資料。
+發布用共用核心的 `DatabaseWorkspace`：在暫存資料夾放資料庫最新快照，只改本平台一個 JSON 再寫回，不用 Git clone 或 push。遇到其他後端同時寫入時，從最新快照重做，最多 5 次。較舊的觀測不會蓋掉較新的。API 或發布失敗時保留上一版資料。
 
 ## 資料限制
 

@@ -21,4 +21,4 @@ jobs:
           cache: pip
       - run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - run: python -m pytest -q
-      - run: bash -n scripts/git_frontend_auth.sh scripts/publish_frontend.sh
+      - run: bash -n scripts/publish_frontend.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Preserve the existing CLI; shared publication commits DB before projection.
+# Preserve the existing CLI; publication writes only the database.
 set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source_file="$(realpath "${1:-output/youtube_live.json}")"
