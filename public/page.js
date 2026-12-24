@@ -8,8 +8,8 @@ function since(started, now) {
   return minutes < 1 ? '剛開' : `開了 ${hours ? `${hours} 小時 ` : ''}${minutes % 60 || !hours ? `${minutes % 60} 分` : ''}`.trim();
 }
 
-function row({ id, title, channel, viewers, started }, now) {
-  const link = make('a', '', make('b', title), make('span', `${channel}・${since(started, now)}`),
+function row({ id, title, channel, viewers, started, byTags }, now) {
+  const link = make('a', '', make('b', title), make('span', `${channel}・${since(started, now)}${byTags ? '・標題沒寫遊戲，看標籤認的' : ''}`),
     viewers === null || viewers === undefined ? make('strong', '', make('small', '沒公開人數')) : make('strong', number.format(viewers), make('small', '人在看')));
   link.href = `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`;
   return make('li', '', link);
@@ -33,6 +33,7 @@ function workings({ problems, begun, tickAt, today, channels, leased, from, now,
     今天的額度: `${number.format(today?.units || 0)} / 10,000 點，搜尋 ${today?.searches || 0} / 100 次`,
     等通知的頻道: `${number.format(leased)} / ${number.format(channels)}，其中 ${number.format(channels - (from.list || 0))} 個是找到的`,
     今天看到開台: `${number.format(today?.live || 0)} 場`,
+    認得出遊戲: `標題有寫 ${today?.byTitle || 0} 場，看標籤 ${today?.byTags || 0} 場`,
     開台後多久看到: `2 分鐘內 ${within(2)} 場，10 分鐘內 ${within(10)} 場，更久 ${within(Infinity) - within(10)} 場`,
     播完才發現: `${today?.missed || 0} 場（今天播完的有 ${today?.over || 0} 場）`,
     開台時有收到通知: `${today?.told || 0} 場`,

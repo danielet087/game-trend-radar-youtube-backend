@@ -10,11 +10,11 @@ const iso = (at) => (at ? new Date(at).toISOString() : undefined);
 
 export class FakeYouTube {
   constructor({ now, listed = [], games = [] }) {
-    Object.assign(this, { now, listed, games, videos: new Map(), asked: [], subscriptions: new Map(), broken: null, closed: new Set() });
+    Object.assign(this, { now, listed, games, videos: new Map(), asked: [], subscriptions: new Map(), broken: null, closed: new Set(), countsMove: true });
   }
 
   /** made = when it was put up; start = when it went live; a plain upload has neither start nor scheduled. scheduled: null = a stream without a set time. */
-  put(id, facts) { this.videos.set(id, { made: this.now(), title: '', category: '20', viewers: 100, views: 5, ...facts }); return id; }
+  put(id, facts) { this.videos.set(id, { made: this.now(), title: '', about: '歡迎來聊天', category: '20', viewers: 100, views: 5, ...facts }); return id; }
 
   fetch = async (address, { body, headers } = {}) => {
     const url = new URL(address), query = url.searchParams, method = url.pathname.split('/').pop(), now = this.now();
@@ -32,17 +32,24 @@ export class FakeYouTube {
         .sort(([, a], [, b]) => b.made - a.made).slice(0, 10);
       return answer({ items: items.map(([id, v]) => ({ contentDetails: { videoId: id, videoPublishedAt: iso(v.made) } })) });
     }
+    if (method === 'channels') {
+      const made = (id) => (this.countsMove ? [...this.videos.values()].filter((v) => v.channel === id && v.made <= now).length : 7);
+      return answer({ items: query.get('id').split(',').filter((id) => !this.closed.has(id)).map((id) => ({ id, statistics: { videoCount: String(made(id)) } })) });
+    }
     if (method === 'search') {
-      const names = query.get('q')?.split('|').map((name) => name.replaceAll('"', ''));
-      const items = [...this.videos].filter(([, v]) => v.start <= now && !(v.end <= now) && (!names || names.some((name) => v.title.includes(name))));
-      return answer({ items: items.map(([id, v]) => ({ id: { videoId: id }, snippet: { channelId: v.channel, title: v.title.replaceAll('&', '&amp;') } })) });
+      // Without a word a search for live streams finds nothing.
+      const words = (query.get('q') || '').split('|').map((word) => word.replaceAll('"', '')).filter(Boolean), from = Number(query.get('pageToken') || 0);
+      const items = [...this.videos].filter(([, v]) => v.start <= now && !(v.end <= now) && words.some((word) => `${v.title} ${v.about}`.includes(word))
+        && (!query.has('videoCategoryId') || v.category === query.get('videoCategoryId')));
+      return answer({ nextPageToken: items.length > from + 50 ? String(from + 50) : undefined,
+        items: items.slice(from, from + 50).map(([id, v]) => ({ id: { videoId: id }, snippet: { channelId: v.channel, title: v.title.replaceAll('&', '&amp;') } })) });
     }
     return answer({ items: query.get('id').split(',').filter((id) => this.videos.get(id)?.made <= now).map((id) => this.resource(id, now)) });
   };
 
   resource(id, now) {
-    const { channel: channelId, title, category, language, scheduled, start, end, viewers, views } = this.videos.get(id), live = start <= now && !(end <= now);
-    return { id, snippet: { channelId, channelTitle: `name of ${channelId}`, title, categoryId: category, defaultAudioLanguage: language },
+    const { channel: channelId, title, about, tags, category, language, scheduled, start, end, viewers, views } = this.videos.get(id), live = start <= now && !(end <= now);
+    return { id, snippet: { channelId, channelTitle: `name of ${channelId}`, title, description: about, tags, categoryId: category, defaultAudioLanguage: language },
       ...(start || scheduled) && { liveStreamingDetails: { scheduledStartTime: scheduled === null ? undefined : iso(scheduled || start), actualStartTime: start <= now ? iso(start) : undefined,
         actualEndTime: end <= now ? iso(end) : undefined, concurrentViewers: live && viewers !== null ? String(viewers) : undefined } },
       statistics: { viewCount: String(views) } };

@@ -60,14 +60,17 @@ test('a stream is followed from the notice to the replay', async () => {
   assert.deepEqual([it.stream(id), it.collector.day.over], [before, day], 'counted once only');
 });
 
-test('a lost notice is made up for by reading the channel, and counted', async () => {
-  const it = world();
-  await it.run(2); it.confirm(); await it.run(30);
-  const id = it.youtube.put(video(1), { channel: channel(1), title: '晚安電台', start: it.clock.now, end: it.clock.now + 3 * HOUR });
-  await it.run(200);
-  assert.equal(it.stream(id).how, 'sweep');
-  assert.ok(it.stream(id).seenLive, 'seen while live');
-  assert.equal(it.collector.report().today.told, undefined);
+test('a lost notice is made up for by counting and reading the channel, and that is counted', async () => {
+  for (const [countsMove, how, minutes] of [[true, 'count', 5], [false, 'sweep', 120]]) {
+    const it = world();
+    it.youtube.countsMove = countsMove;
+    await it.run(2); it.confirm(); await it.run(30);
+    const start = it.clock.now, id = it.youtube.put(video(1), { channel: channel(1), title: '晚安電台', start, end: start + 3 * HOUR });
+    await it.run(200);
+    assert.equal(it.stream(id).how, how);
+    assert.ok(it.stream(id).seenLive - start <= minutes * MINUTE, `seen after ${(it.stream(id).seenLive - start) / MINUTE} minutes`);
+    assert.equal(it.collector.report().today.told, undefined);
+  }
 });
 
 test('a scheduled stream is asked about from its time on', async () => {
@@ -121,18 +124,59 @@ test('searching for a game finds a channel nobody listed, which is told on from 
   const japanese = youtube.put(video(2), { channel: channel(8), title: 'Pukey Goddess やってみる', start, end: start + 3 * HOUR });
   const news = youtube.put(video(3), { channel: channel(9), title: '24小時新聞直播', category: '25', start, end: start + 30 * DAY });
   await it.run(12);
-  assert.equal(searches(), 2, 'at once on the very first day: the game, and the most watched');
-  assert.ok(youtube.asked.some(({ method, query }) => method === 'search' && query.get('q')?.includes('酒鬼女神的酒詭')));
+  assert.equal(searches(), 2, 'at once on the very first day: whatever is live, and the game');
   assert.equal(it.stream(good).title, '酒鬼女神的酒詭 & 新手上路');
   assert.deepEqual([...it.collector.channels.keys()].sort(), [channel(1), channel(7)].sort());
   assert.equal(it.stream(japanese), undefined);
   assert.equal(it.stream(news), undefined);
   assert.ok(youtube.subscriptions.has(channel(7)), 'YouTube is asked to tell us of its next start');
-  assert.equal(it.collector.report().today.search[youtube.asked.find(({ query }) => query.get('q'))?.query.get('q').startsWith('"') ? 'any' : 'one'].named >= 1, true);
+  const { wide, any } = it.collector.report().today.search;
+  assert.deepEqual(wide, { asked: 1, found: 2, named: 1, newChannels: 1 }, 'the news is in another category, the Japanese stream is not for us');
+  assert.deepEqual(any, { asked: 1, found: 2, named: 1, newChannels: 0 }, 'a minute later its channel is known');
   await it.run(167);
   assert.equal(searches(), 2, 'until 19:59');
   await it.run(5);
   assert.equal(searches(), 4, 'and again at 20:00');
+});
+
+test('whatever is live is searched for page after page; single games get the rest of the round', async () => {
+  const games = Array.from({ length: 40 }, (_, n) => ({ appid: n + 1, display_name: `第${n}號遊戲機`, release_start: '2026-12-23', followers: n }));
+  for (const [live, pages] of [[120, 3], [2000, 12]]) {
+    const it = world({ games, at: Date.parse('2026-12-24T17:00:00+08:00') }), { youtube, clock } = it;
+    for (let n = 0; n < live; n++) youtube.put(video(n), { channel: channel(n + 2), title: `【第${n % 40}號遊戲機】`, start: clock.now, end: clock.now + 5 * HOUR });
+    await it.run(30);
+    const searches = youtube.asked.filter(({ method }) => method === 'search'), asked = searches.map(({ query }) => query.get('videoCategoryId'));
+    assert.deepEqual([asked.lastIndexOf('20') + 1, asked.filter((category) => category === '20').length, asked.length], [pages, pages, 25]);
+    assert.ok(searches.every(({ at }, n) => !(searches[n + 5]?.at === at)), 'at most five a minute');
+    assert.ok(it.collector.channels.size >= 1 + Math.min(live, pages * 50), 'every channel of a page is remembered');
+  }
+});
+
+test('a wrong key does not use up the first round of searches', async () => {
+  const it = world({ at: Date.parse('2026-12-24T17:00:00+08:00') }), { youtube } = it;
+  youtube.broken = { status: 400, code: 400, errors: [{ reason: 'badRequest' }], details: [{ reason: 'API_KEY_INVALID' }] };
+  await it.run(10);
+  assert.equal(it.collector.report().today.search, undefined);
+  youtube.broken = null;
+  await it.run(5);
+  assert.equal(it.collector.report().today.search.wide.asked, 1);
+});
+
+test('a title without a game: the tags tell it, if they name only one', async () => {
+  const other = { appid: 2246340, display_name: '魔物獵人 荒野', name_en: 'Monster Hunter Wilds', release_start: '2025-02-28', followers: 9000 };
+  const it = world({ games: [GAME, other] }), { youtube, clock } = it;
+  await it.run(2); it.confirm();
+  const put = async (n, facts) => { await it.tell(youtube.put(video(n), { channel: channel(1), start: clock.now, end: clock.now + 3 * HOUR, ...facts })); return video(n); };
+  const one = await put(1, { title: '今晚也來喝一杯', tags: ['vtuber', '酒鬼女神的酒詭', 'Pukey Goddess'] });
+  const two = await put(2, { title: '隨便聊聊', tags: ['酒鬼女神的酒詭', 'Monster Hunter Wilds'] });
+  const both = await put(3, { title: '【魔物獵人荒野】開打', tags: ['酒鬼女神的酒詭'] });
+  await it.run(2);
+  const { games, others } = it.collector.live();
+  assert.deepEqual(Object.fromEntries(games.map(({ title, streams }) => [title, streams.map(({ id, byTags }) => [id, byTags])])),
+    { 酒鬼女神的酒詭: [[one, true]], '魔物獵人 荒野': [[both, false]] });
+  assert.deepEqual(others.map(({ id }) => id), [two]);
+  const { byTitle, byTags, noGame } = it.collector.report().today;
+  assert.deepEqual([byTitle, byTags, noGame], [1, 1, 1]);
 });
 
 test('no more is asked of YouTube and of Cloudflare than the free allowance', async () => {
@@ -214,6 +258,19 @@ test('one broken part does not stop the others, and a restart forgets nothing', 
   await it.run(70);
   assert.equal(it.stream(id).state, 'ended');
   assert.equal(it.collector.label('【酒鬼女神】'), 'steam:4150720', 'the names came an hour later');
+});
+
+test('stopped in the middle of a minute, it still has the notice that came in', async () => {
+  const it = world(), { youtube, clock } = it;
+  await it.run(2); it.confirm(); await it.run(2);
+  youtube.countsMove = false;
+  const id = youtube.put(video(1), { channel: channel(1), title: '開台了', start: clock.now, end: clock.now + HOUR });
+  await it.tell(id);
+  it.collector.empty(clock.now);
+  it.restart();
+  await it.run(1);
+  assert.deepEqual([it.stream(id).how, it.collector.report().today.pushes], ['push', 1]);
+  assert.equal(it.sql.exec('SELECT * FROM inbox').toArray().length, 0);
 });
 
 test('a forged notice and a confirmation for a channel we never asked for are refused', async () => {

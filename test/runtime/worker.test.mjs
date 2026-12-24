@@ -51,7 +51,8 @@ test('from the clock to the page, and nothing is lost when Cloudflare moves it',
   assert.equal(await pushes(), 1);
   assert.equal((await server.fetch(callback.pathname, { method: 'POST', body: 'x'.repeat(100_001) })).status, 413);
 
-  const { games: [game] } = await wait('the next minute', async () => { const live = await get('/live'); return live.games.length && live; }, 75);
+  await wait('the next minute', async () => (await get('/status')).today?.pushes, 75);
+  const { games: [game] } = await wait('the stream', async () => { const live = await get('/live'); return live.games.length && live; }, 45);
   assert.deepEqual([game.title, game.release, game.streams.map((stream) => [stream.id, stream.viewers])], ['酒鬼女神的酒詭', '2026-12-22', [[id, 321]]]);
 
   assert.deepEqual(await inbox.exec("SELECT json_extract(value, '$.title') AS title FROM streams"), [{ title: '【酒鬼女神】首玩' }]);
