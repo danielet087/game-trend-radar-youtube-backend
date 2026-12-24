@@ -435,6 +435,8 @@ export class Collector {
     if (now - tickAt > HOUR) return [`收集程式停了 ${minutes(tickAt)} 分鐘`];
     const found = [];
     if (BAD_KEY.test(error)) found.push(`YouTube 不收這把鑰匙：${error}`);
+    // YouTube may take the allowance away from a project that nobody used for 90 days.
+    else if (pausedUntil > now && this.day.units < 500) found.push('YouTube 沒有給這個 Google 專案額度，可能是太久沒用被收回了');
     else if (now - Math.max(lastOk, begun) > HOUR) {
       found.push(pausedUntil > now ? `YouTube 今天的額度用完了，台灣時間 ${new Date(pausedUntil + TAIPEI).toISOString().slice(11, 16)} 恢復`
         : `YouTube 有 ${minutes(Math.max(lastOk, begun))} 分鐘沒給資料：${error}`);

@@ -144,7 +144,9 @@ test('out of quota: it rests until the next day in California, and says so', asy
   const it = world(), { youtube, clock } = it;
   await it.run(5);
   youtube.broken = { status: 403, code: 403, errors: [{ reason: 'quotaExceeded' }] };
-  await it.run(5);
+  await it.run(12);
+  assert.deepEqual(it.collector.report().problems, ['YouTube 沒有給這個 Google 專案額度，可能是太久沒用被收回了'], 'refused with hardly anything used');
+  it.collector.day.units = 9000;
   const asked = youtube.asked.length;
   await it.run(100);
   assert.ok(youtube.asked.length - asked < 5, 'hardly anything is asked while it rests');
