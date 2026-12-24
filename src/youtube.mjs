@@ -49,12 +49,15 @@ export async function newest(fetch, key, channel) {
   return items.map((item) => ({ id: item.contentDetails.videoId, at: time(item.contentDetails.videoPublishedAt) }));
 }
 
-/** One of the 100 searches a day. */
+/** One of the 100 searches a day: live streams only, at most 50. */
 export async function search(fetch, key, params) {
-  const items = await call(fetch, key, 'search', { part: 'id', type: 'video', eventType: 'live', maxResults: BATCH, ...params,
-    fields: 'items(id(videoId))' });
-  return items.map((item) => item.id.videoId).filter(Boolean);
+  const items = await call(fetch, key, 'search', { part: 'snippet', type: 'video', eventType: 'live', maxResults: BATCH, ...params,
+    fields: 'items(id(videoId),snippet(channelId,title))' });
+  return items.filter((item) => item.id?.videoId).map(({ id, snippet }) => ({ id: id.videoId, channel: snippet.channelId, title: unescape(snippet.title) }));
 }
+
+/** Titles in search results come with HTML's codes in them. */
+const unescape = (text) => text.replace(/&(amp|lt|gt|quot|#39);/g, (_, code) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[code]);
 
 export async function subscribe(fetch, channel, { callback, secret, lease }) {
   const response = await fetch(HUB, { method: 'POST', signal: AbortSignal.timeout(20_000), body: new URLSearchParams({

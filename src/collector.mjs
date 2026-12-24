@@ -1,22 +1,31 @@
 // Follows live streams on YouTube. One look a minute, driven by the Worker's alarm.
 //
-// How a stream is noticed, best first:
-//   push    YouTube tells us the moment a channel schedules a stream or goes live (no quota)
+// YouTube does not say which game a stream shows, so games are searched for by name and channels are remembered:
+//   search  four times a day, the radar's games of the moment by name; this also finds channels nobody has listed
+//   push    YouTube tells us the moment a channel we know schedules a stream or goes live (costs no quota)
 //   timer   a stream we already know is scheduled is asked about from its starting time on
-//   search  a search every 15 minutes for the most watched Chinese game streams, which also finds new channels
 //   sweep   the rest of the day's units reads the newest uploads of the channels likeliest to have started, in case
 //           a notice was lost
+import { LISTS, gamesOf, matcher } from './names.mjs';
 import { BATCH, channelOfTopic, lookUp, newest, quotaDay, randomHex, search, signed, subscribe, videosOfNotice } from './youtube.mjs';
 
-const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, TAIPEI = 8 * HOUR;
 const UNITS = 10_000, SEARCHES = 100;  // YouTube's free allowance a day
 const KEEP = 30 * DAY;                 // YouTube's limit on keeping its data
 const LEASE = 5 * DAY;
-const ROUND = 10 * MINUTE;             // how often the viewers of everything live are read
+const ROUND = 10 * MINUTE;             // how often the viewers of a live stream are read
+const SEARCH_AT = [15, 20, 21.5, 23];  // hours in Taiwan
+const GAMES = 24;                      // searched for each time, and one more search for whatever is watched most
+const SHARDS = 8;                      // the channels are saved in this many rows: a row may hold 2 MB
 const LIST = 'https://raw.githubusercontent.com/TaiwanVtuberData/TaiwanVTuberTrackingData/HEAD/DATA/TW_VTUBER_TRACK_LIST.csv';
-const SEARCH = [{ regionCode: 'TW', relevanceLanguage: 'zh-Hant' }, { regionCode: 'HK', relevanceLanguage: 'zh-Hant' }]
-  .map((place) => ({ ...place, videoCategoryId: '20', order: 'viewCount' }));
+const CHINESE = { regionCode: 'TW', relevanceLanguage: 'zh-Hant' };
 const DELAYS = [1, 2, 5, 10, 30, 60, 120, 240];  // minutes; the last bucket holds the rest
+
+/** Two ways to put a game's name to the search. The trial counts which one finds more. */
+const ASK = {
+  one: ({ title }) => title,
+  any: ({ title, names }) => [...new Set([title, ...names])].slice(0, 4).map((name) => `"${name.replace(/["|]/g, ' ')}"`).join('|'),
+};
 
 /** When to ask again about a stream that has not started: from its time on, often at first. Notices report changes before that. */
 export function nextCheck(now, scheduled) {
@@ -26,7 +35,7 @@ export function nextCheck(now, scheduled) {
 }
 
 /** Half of all streams start between 19:00 and 22:00 in Taiwan. */
-const evening = (at) => (new Date(at + 8 * HOUR).getUTCHours() >= 18 ? 3 : 1);
+const evening = (at) => (new Date(at + TAIPEI).getUTCHours() >= 18 ? 3 : 1);
 
 /** How many starts to expect since a channel was last read: from the hours it started at before, plus a little for a new habit. */
 export function likely({ swept = 0, starts = [] }, now) {
@@ -51,19 +60,22 @@ export function channelsOfList(csv) {
   return [...new Set(rows.flatMap((row) => row.match(/(?<=,)UC[\w-]{22}(?=,)/) || []))];
 }
 
+const shard = (id) => id.charCodeAt(id.length - 2) % SHARDS;
+
 export class Collector {
-  constructor({ sql, fetch, now = Date.now, key = '', url = '' }) {
-    Object.assign(this, { sql, fetch, now, key, url });
+  /** `site` reads one of the radar's own public files, by its path under data/. */
+  constructor({ sql, fetch, site, now = Date.now, key = '', url = '' }) {
+    Object.assign(this, { sql, fetch, site, now, key, url });
     sql.exec('CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID');
     sql.exec('CREATE TABLE IF NOT EXISTS inbox (n INTEGER PRIMARY KEY, kind TEXT, id TEXT, channel TEXT, at INTEGER)');
     sql.exec('CREATE TABLE IF NOT EXISTS streams (id TEXT PRIMARY KEY, seen INTEGER, value TEXT) WITHOUT ROWID');
     sql.exec('CREATE TABLE IF NOT EXISTS rounds (at INTEGER PRIMARY KEY, viewers TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID');
-    // Read and written whole: the free plan counts rows, not bytes.
-    this.channels = new Map(this.load('channels', []));
-    this.changed = false;  // whether a channel changed since it was saved
+    // Read and written as a few whole rows: the free plan counts rows, not bytes.
+    this.channels = new Map(Array.from({ length: SHARDS }, (_, n) => this.load(`channels${n}`, [])).flat());
+    this.changed = new Set();  // shards with a channel that changed since they were saved
     this.open = new Map(this.load('open', []));
-    this.status = this.load('status', { pausedUntil: 0, listAt: 0, searchAt: 0, roundAt: 0, lastOk: 0, lastPush: 0, error: null });
+    this.status = { tickAt: 0, pausedUntil: 0, listDue: 0, namesDue: 0, planAt: 0, queue: [], lastOk: 0, lastPush: 0, error: null, fault: null, ...this.load('status', {}) };
     this.day = this.load('day', null);
     this.secret = this.load('secret', null);
     if (!this.secret) this.save('secret', this.secret = { path: randomHex(16), hub: randomHex(20) });
@@ -75,8 +87,11 @@ export class Collector {
   }
   save(name, value) { this.sql.exec('INSERT OR REPLACE INTO state VALUES (?, ?)', name, JSON.stringify(value)); }
 
-  count(name) { this.day[name] = (this.day[name] || 0) + 1; }
-  mark(id, facts) { this.channels.set(id, { ...this.channels.get(id), ...facts }); this.changed = true; }
+  count(name, by = 1) { this.day[name] = (this.day[name] || 0) + by; }
+  mark(id, facts) { this.channels.set(id, { ...this.channels.get(id), ...facts }); this.changed.add(shard(id)); }
+
+  /** The key of the game a title names, or null. */
+  label(title) { return (this.matcher ||= matcher(this.load('games', [])))(title); }
 
   // ---- what arrives from outside
 
@@ -102,24 +117,26 @@ export class Collector {
 
   async tick() {
     const now = this.now(), { day, minutesLeft } = quotaDay(now);
+    if (!this.key) { this.status.tickAt = now; this.save('status', this.status); return; }
     if (this.day?.day !== day) {
       if (this.day) this.sql.exec('INSERT OR REPLACE INTO days VALUES (?, ?)', this.day.day, JSON.stringify(this.day));
       this.day = { day, units: 0, searches: 0 };
       this.forget(now);
     }
     this.minutesLeft = minutesLeft;
-    this.fifth = Math.floor(now / MINUTE) % 5 === 0;  // slow work is done in groups, every five minutes
-    this.empty(now);
-    await this.readList(now);
-    await this.renew(now);
-    if (this.key && now >= this.status.pausedUntil) {
-      await this.find(now);
-      await this.sweep(now);
-      await this.look(now);
+    const steps = ['empty', 'readList', 'readNames', 'renew'];
+    if (now >= this.status.pausedUntil) steps.push('plan', 'searchGames', 'sweep', 'look');
+    for (const step of steps) {
+      // One broken step must not stop the others.
+      try { await this[step](now); } catch (error) {
+        this.count('faults');
+        this.status.fault = { step, at: now, message: String(error?.message || error).slice(0, 200) };
+      }
     }
+    this.status.tickAt = now;
     this.count('ticks');
-    if (this.changed) this.save('channels', [...this.channels]);
-    this.changed = false;
+    for (const n of this.changed) this.save(`channels${n}`, [...this.channels].filter(([id]) => shard(id) === n));
+    this.changed.clear();
     this.save('open', [...this.open]);
     this.save('status', this.status);
     this.save('day', this.day);
@@ -130,7 +147,7 @@ export class Collector {
     for (const { kind, id, channel, at } of rows) {
       if (kind === 'lease') {
         // Renewals are spread out, and early enough to try more than once.
-        this.mark(channel, { asked: 0, since: this.channels.get(channel).since || at, renew: at + Number(id) * (0.6 + Math.random() * 0.2) });
+        this.mark(channel, { asked: 0, since: this.channels.get(channel)?.since || at, renew: at + Number(id) * (0.6 + Math.random() * 0.2) });
         this.count('leases');
       } else {
         this.follow(id, 'push', now);
@@ -150,20 +167,31 @@ export class Collector {
     else if (entry.state !== 'live' && entry.state !== 'ended') Object.assign(entry, { due: now, how });
   }
 
+  /** Once a day, the open list of VTubers. After a failure: again in an hour, with the channels known so far. */
   async readList(now) {
-    if (now - this.status.listAt < DAY) return;
-    this.status.listAt = now - DAY + HOUR;  // after a failure: again in an hour
-    try {
-      const response = await this.fetch(LIST, { signal: AbortSignal.timeout(20_000) });
-      const ids = response.ok ? channelsOfList(await response.text()) : [];
-      for (const id of ids) if (!this.channels.has(id)) this.mark(id, { from: 'list' });
-      if (ids.length) this.status.listAt = now;
-    } catch { /* yesterday's list stays in use */ }
+    if (now < this.status.listDue) return;
+    this.status.listDue = now + HOUR;
+    const response = await this.fetch(LIST, { signal: AbortSignal.timeout(20_000) });
+    const ids = response.ok ? channelsOfList(await response.text()) : [];
+    for (const id of ids) if (!this.channels.has(id)) this.mark(id, { from: 'list' });
+    if (ids.length) this.status.listDue = now + DAY;
+  }
+
+  /** Once a day, the radar's games and all their names. */
+  async readNames(now) {
+    if (now < this.status.namesDue) return;
+    this.status.namesDue = now + HOUR;
+    const lists = [];
+    for (const path of LISTS) lists.push(await (await this.site(path)).json());
+    this.save('games', gamesOf(lists));
+    this.matcher = null;
+    this.status.namesDue = now + DAY;
   }
 
   async renew(now) {
-    const due = [...this.channels].filter(([, c]) => !(c.renew > now) && !(c.asked > now - 30 * MINUTE)).slice(0, 15);
-    if (due.length < 15 && !this.fifth) return;
+    const due = [...this.channels].filter(([, c]) => !(c.renew > now) && !(c.asked > now - 30 * MINUTE)).slice(0, 12);
+    // A few at a time only in groups, so that not every row is written every minute.
+    if (due.length < 12 && Math.floor(now / MINUTE) % 5) return;
     const options = { callback: `${this.url}/push/${this.secret.path}`, secret: this.secret.hub, lease: LEASE / 1000 };
     await together(due, async ([id]) => {
       this.mark(id, { asked: now });
@@ -171,7 +199,7 @@ export class Collector {
     });
   }
 
-  /** Runs one API call and keeps the account of the day's allowance. */
+  /** Runs one API call and keeps the account of the day's allowance. Null when it failed. */
   async spend(kind, run) {
     this.count(kind === 'search' ? 'searches' : 'units');
     this.count(`calls_${kind}`);
@@ -190,12 +218,45 @@ export class Collector {
     }
   }
 
-  async find(now) {
-    if (now - this.status.searchAt < 15 * MINUTE || this.day.searches >= SEARCHES) return;
-    this.status.searchAt = now;
-    const params = SEARCH[this.day.searches % SEARCH.length];
-    const ids = await this.spend('search', () => search(this.fetch, this.key, params));
-    for (const id of ids || []) if (!this.open.has(id)) this.follow(id, 'search', now);
+  /** Which games to search for: those streamed most lately, and a third of the places for new ones not seen on YouTube yet. */
+  plan(now) {
+    const midnight = Math.floor((now + TAIPEI) / DAY) * DAY - TAIPEI;
+    const round = SEARCH_AT.map((hour) => midnight + hour * HOUR).findLast((at) => at <= now && now < at + HOUR);
+    if (!round || this.status.planAt >= round) return;
+    this.status.planAt = now;
+    const played = new Map();
+    for (const { value } of this.sql.exec('SELECT value FROM streams WHERE seen > ?', now - 21 * DAY).toArray()) {
+      const { title, started } = JSON.parse(value), key = started && this.label(title);
+      if (key) played.set(key, Math.max(played.get(key) || 0, started));
+    }
+    const age = (game) => (now - Date.parse(game.release)) / DAY;
+    const fresh = this.load('games', []).filter((game) => game.release && !played.has(game.key) && age(game) > -1.5 && age(game) < 60)
+      .sort((a, b) => (age(b) < 7) - (age(a) < 7) || b.fame - a.fame).map(({ key }) => key);
+    const lately = [...played].sort(([, a], [, b]) => b - a).map(([key]) => key);
+    const places = Math.min(fresh.length, Math.max(GAMES / 3, GAMES - lately.length));
+    // The empty name stands for the search without a name.
+    this.status.queue = [...lately.slice(0, GAMES - places), ...fresh.slice(0, places), ''];
+  }
+
+  async searchGames(now) {
+    const keys = this.status.queue.splice(0, 5);
+    if (!keys.length) return;
+    const games = new Map(this.load('games', []).map((game) => [game.key, game]));
+    await together(keys, async (key) => {
+      if (this.day.searches >= SEARCHES || (key && !games.has(key))) return;
+      const how = !key ? 'most' : this.day.searches % 2 ? 'any' : 'one';
+      const found = await this.spend('search', () => search(this.fetch, this.key,
+        key ? { ...CHINESE, q: ASK[how](games.get(key)) } : { ...CHINESE, videoCategoryId: '20', order: 'viewCount' }));
+      const tally = (this.day.search ||= {})[how] ||= { asked: 0, found: 0, named: 0, newChannels: 0 };
+      tally.asked += 1;
+      for (const { id, title, channel } of found || []) {
+        const named = key ? this.label(title) === key : this.label(title) !== null;
+        tally.found += 1;
+        tally.named += named;
+        tally.newChannels += named && !this.channels.has(channel);
+        if (!this.open.has(id)) this.follow(id, 'search', now);
+      }
+    });
   }
 
   /** The safety net: whatever is left of the day's units reads the newest uploads of the channels likeliest to have started. */
@@ -208,7 +269,7 @@ export class Collector {
       const videos = await this.spend('sweep', () => newest(this.fetch, this.key, id));
       if (videos) this.mark(id, { swept: now });
       for (const video of videos || []) {
-        if (video.at > swept - HOUR && !this.open.has(video.id) && !this.known(video.id)) this.follow(video.id, 'sweep', now);
+        if (video.at > Math.max(swept - HOUR, now - KEEP) && !this.open.has(video.id) && !this.known(video.id)) this.follow(video.id, 'sweep', now);
       }
     });
   }
@@ -216,28 +277,23 @@ export class Collector {
   known(id) { return this.sql.exec('SELECT 1 FROM streams WHERE id = ?', id).toArray().length > 0; }
 
   async look(now) {
-    const tight = this.day.units > UNITS * 0.8;
-    const round = now - this.status.roundAt >= (tight ? 3 : 1) * ROUND - MINUTE / 2;
+    if (this.day.units > UNITS * 0.98) return;
     const due = [], early = [];
-    for (const [id, entry] of this.open) {
-      if (entry.state === 'live' ? round : entry.due <= now) due.push(id);
-      else if (entry.state === 'upcoming') early.push(id);
-    }
-    if (!due.length || this.day.units > UNITS * 0.98) return;
+    for (const row of this.open) (row[1].due <= now ? due : early).push(row);
+    if (!due.length) return;
+    // New ones first, then what waited longest. At most 14 calls a minute; the rest is still due at the next one.
+    due.sort(([, a], [, b]) => (a.state === 'live') - (b.state === 'live') || a.due - b.due);
     // A call costs the same for 1 video as for 50, so the empty places go to the streams that are up next.
     const spare = BATCH * Math.ceil(due.length / BATCH) - due.length;
-    early.sort((a, b) => this.open.get(a).due - this.open.get(b).due);
-    const ids = [...due, ...early.slice(0, spare)], batches = [];
-    while (ids.length) batches.push(ids.splice(0, BATCH));
+    early.sort(([, a], [, b]) => a.due - b.due);
+    const ids = [...due, ...early.filter(([, entry]) => entry.state === 'upcoming').slice(0, spare)].map(([id]) => id), batches = [];
+    while (ids.length && batches.length < 14) batches.push(ids.splice(0, BATCH));
     const viewers = {};
-    await together(batches.slice(0, 14), async (batch) => {
+    await together(batches, async (batch) => {
       const found = await this.spend('look', () => lookUp(this.fetch, this.key, batch));
       if (found) for (const id of batch) this.settle(id, found.get(id), now, viewers);
     });
-    if (round) {
-      this.status.roundAt = now;
-      this.sql.exec('INSERT OR REPLACE INTO rounds VALUES (?, ?)', now, JSON.stringify(viewers));
-    }
+    if (Object.keys(viewers).length) this.sql.exec('INSERT OR REPLACE INTO rounds VALUES (?, ?)', now, JSON.stringify(viewers));
   }
 
   /** What one answer about one video means for the next step. */
@@ -254,56 +310,118 @@ export class Collector {
       if (entry.state || entry.looks >= 3) this.open.delete(id); else entry.due = now + (entry.looks === 1 ? 5 : 30) * MINUTE;
       return;
     }
-    const channel = this.channels.get(video.channel);
-    if (!channel && chinese(video)) this.mark(video.channel, { from: entry.how });
-    else if (!channel) { this.open.delete(id); return; }
+    // A new channel is remembered if it streams games in Chinese; from then on YouTube tells us of its starts.
+    const known = this.channels.has(video.channel);
+    if (!known && chinese(video) && (video.category === '20' || this.label(video.title))) this.mark(video.channel, { from: entry.how });
+    else if (!known) { this.open.delete(id); return; }
     const before = entry.state;
     entry.state = video.state;
-    if (video.state === 'upcoming') Object.assign(entry, { due: nextCheck(now, video.scheduled), how: 'timer' });
+    if (video.state === 'upcoming') {
+      if (now - video.scheduled > KEEP) { this.close(id, entry, video); return; }  // a room nobody will ever open
+      Object.assign(entry, { due: nextCheck(now, video.scheduled), how: 'timer' });
+    }
     if (video.state === 'live') {
+      // Everything live is asked about at the same minutes, 50 to a call; less often when the day's units run short.
+      const wait = ROUND * (this.day.units > UNITS * 0.8 ? 3 : 1);
+      Object.assign(entry, { due: Math.floor(now / wait + 1) * wait, viewers: video.viewers });
       if (video.viewers !== null) viewers[id] = video.viewers;
       if (before !== 'live') this.started(entry, video, now);
     }
     if (video.state === 'ended') {
-      // The replay's views are read once more a day later.
-      if (before !== 'ended') Object.assign(entry, { due: now + DAY }); else { this.close(id, entry, video); return; }
-      if (!entry.seenLive && video.started > channel?.since) this.count('missed');
+      if (before === 'ended') { this.close(id, entry, video); return; }
+      entry.due = now + DAY;  // the replay's views are read once more a day later
+      if (video.started) this.habit(video);
+      this.review(entry, video);
     }
     const mark = [video.state, video.title, video.scheduled].join('\n');
-    if (mark !== entry.mark || before !== video.state) this.keep(id, { ...video, ...facts(entry) }, now);
+    if (mark !== entry.mark) this.keep(id, { ...video, ...facts(entry) }, now);
     entry.mark = mark;
+  }
+
+  /** The hours a channel starts at, for the sweep. */
+  habit({ channel, started }) {
+    const { starts = [] } = this.channels.get(channel);
+    if (!starts.includes(started)) this.mark(channel, { starts: [...starts, started].sort().slice(-10) });
   }
 
   started(entry, video, now) {
     entry.seenLive = now;
     this.count('live');
-    const { since, starts = [] } = this.channels.get(video.channel);
-    this.mark(video.channel, { starts: [...starts, video.started].slice(-10) });
-    if (!(video.started > since)) return;  // it began before we were listening, so its delay says nothing
+    this.habit(video);
+    if (!(video.started > this.channels.get(video.channel).since)) return;  // it began before we were listening, so its delay says nothing
     const minutes = (now - video.started) / MINUTE, bucket = DELAYS.findIndex((limit) => minutes <= limit);
     const tally = (this.day.delays ||= {})[entry.how] ||= Array(DELAYS.length + 1).fill(0);
     tally[bucket < 0 ? DELAYS.length : bucket] += 1;
   }
 
+  /** After a stream: was it seen live at all, and did YouTube tell us of its start? Only for channels we were listening to. */
+  review({ seenLive, pushed = [] }, { channel, started, ended }) {
+    if (!(started > this.channels.get(channel).since)) return;
+    this.count('over');
+    if (!seenLive) this.count('missed');
+    if (pushed.some((at) => at > started - MINUTE && at < Math.min(started + 10 * MINUTE, ended))) this.count('told');
+  }
+
   keep(id, value, now) { this.sql.exec('INSERT OR REPLACE INTO streams VALUES (?, ?, ?)', id, now, JSON.stringify(value)); }
 
   close(id, entry, last) {
-    const [row] = this.sql.exec('SELECT seen, value FROM streams WHERE id = ?', id).toArray();
+    const [row] = this.sql.exec('SELECT value FROM streams WHERE id = ?', id).toArray();
     if (row) this.keep(id, { ...JSON.parse(row.value), ...last, ...facts(entry) }, this.now());
     this.open.delete(id);
   }
 
+  /** Nothing of YouTube's is kept longer than 30 days, and a found channel that stopped streaming is let go. */
   forget(now) {
     this.sql.exec('DELETE FROM streams WHERE seen < ?', now - KEEP);
     this.sql.exec('DELETE FROM rounds WHERE at < ?', now - KEEP);
+    for (const [id, { from, starts = [], swept }] of this.channels) {
+      const recent = starts.filter((at) => at > now - KEEP);
+      if (recent.length === starts.length && (recent.length || from === 'list')) continue;
+      if (recent.length || from === 'list' || !swept) this.mark(id, { starts: recent });
+      else { this.channels.delete(id); this.changed.add(shard(id)); }
+    }
+  }
+
+  // ---- what can be read
+
+  /** What is live now, game by game, one line a stream: the numbers as YouTube gives them, no sums and no ranking. */
+  live() {
+    if (this.shown?.at > this.now() - MINUTE / 2) return this.shown;
+    const ids = [...this.open].filter(([, entry]) => entry.state === 'live').map(([id]) => id), games = new Map(), others = [];
+    const known = new Map(this.load('games', []).map((game) => [game.key, game]));
+    for (const { id, value } of this.sql.exec('SELECT id, value FROM streams WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(ids)).toArray()) {
+      const { title, channelTitle, started } = JSON.parse(value), key = this.label(title);
+      const list = key ? (games.get(key) || games.set(key, { title: known.get(key).title, release: known.get(key).release, streams: [] }).get(key)).streams : others;
+      list.push({ id, title, channel: channelTitle, started, viewers: this.open.get(id).viewers });
+    }
+    const latest = (a, b) => b.started - a.started;
+    others.sort(latest);
+    for (const { streams } of games.values()) streams.sort(latest);
+    return this.shown = { at: this.now(), tickAt: this.status.tickAt, others,
+      games: [...games.values()].sort((a, b) => (b.release || '').localeCompare(a.release || '') || a.title.localeCompare(b.title)) };
   }
 
   /** Our own workings only, no YouTube data, so that it can be public. */
   report() {
     const now = this.now(), leased = [...this.channels.values()].filter((c) => c.renew > now).length;
     const past = this.sql.exec('SELECT value FROM days ORDER BY day DESC LIMIT 14').toArray().map((row) => JSON.parse(row.value));
-    return { now, key: Boolean(this.key), ...this.status, channels: this.channels.size, leased, following: this.open.size,
+    const from = {};
+    for (const c of this.channels.values()) from[c.from] = (from[c.from] || 0) + 1;
+    const { queue, ...status } = this.status;
+    return { now, problems: this.problems(leased), ...status, channels: this.channels.size, from, leased, following: this.open.size,
       delayMinutes: DELAYS, today: this.day, past };
+  }
+
+  /** What the owner should be told, in his language. Empty when all is well. */
+  problems(leased) {
+    const now = this.now(), { tickAt, lastOk, lastPush, pausedUntil, error } = this.status, minutes = (at) => Math.round((now - at) / MINUTE);
+    if (!this.key) return ['還沒有放 YouTube 鑰匙（YOUTUBE_API_KEY）'];
+    if (now - tickAt > HOUR) return [`收集程式停了 ${minutes(tickAt)} 分鐘`];
+    const found = [];
+    if (lastOk && now - lastOk > HOUR) found.push(/quota|Limit/i.test(error || '') ? `YouTube 今天的額度用完了，台灣時間 ${new Date(pausedUntil + TAIPEI).toISOString().slice(11, 16)} 恢復`
+      : `YouTube 有 ${minutes(lastOk)} 分鐘沒給資料：${error}`);
+    if (leased > 100 && lastPush && now - lastPush > 12 * HOUR) found.push(`有 ${Math.round(minutes(lastPush) / 60)} 小時沒收到開台通知`);
+    return found;
   }
 }
 

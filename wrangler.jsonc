@@ -1,0 +1,19 @@
+{
+  // The name must match the Worker connected to this repository in Cloudflare Builds. A merge to main deploys it.
+  "name": "game-trend-radar-youtube-backend",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Only a safety net: the Durable Object sets its own alarm every minute, this starts it again if it ever stopped.
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "durable_objects": { "bindings": [{ "name": "RADAR", "class_name": "Radar" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Radar"] }],
+  // The radar's own Worker (same account): its public lists give the games' names.
+  "services": [{ "binding": "SITE", "service": "radar" }],
+  // Everything else is a plain file, which costs none of the free requests.
+  "assets": { "directory": "public", "run_worker_first": ["/push/*", "/live", "/status"] },
+  "vars": { "PUBLIC_URL": "https://game-trend-radar-youtube-backend.gametrend.workers.dev" },
+  // YOUTUBE_API_KEY is a Cloudflare Secret, never a variable in this file.
+  "observability": { "enabled": true }
+}
