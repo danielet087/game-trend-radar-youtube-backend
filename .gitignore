@@ -1,11 +1,6 @@
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.venv/
-venv/
+node_modules/
+.wrangler/
 .env
 .env.*
-!.env.example
-output/
-frontend/
+.dev.vars*
 *.log
