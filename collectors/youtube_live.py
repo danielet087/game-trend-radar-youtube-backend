@@ -14,9 +14,8 @@ import requests
 LOGGER = logging.getLogger(__name__)
 
 YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
-# The published site: its data is built from the database at each hourly
-# deploy and is no longer kept in the frontend repository's Git.
-SITE_DATA = "https://danielet087.github.io/game-trend-radar/data/"
+# The published site; its data is rebuilt from the database at each hourly deploy.
+SITE_DATA = "https://radar.gametrend.workers.dev/game-trend-radar/data/"
 TWITCH_JSON_URL = SITE_DATA + "twitch_live.json"
 STEAM_JSON_URL = SITE_DATA + "steam_upcoming.json"
 YOUTUBE_JSON_URL = SITE_DATA + "youtube_live.json"
