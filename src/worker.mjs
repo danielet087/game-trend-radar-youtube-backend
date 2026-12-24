@@ -18,7 +18,7 @@ export class Radar extends DurableObject {
       } });
   }
 
-  /** Starts the clock, or starts it again if it ever stopped. */
+  /** Starts the clock, or starts it again if it ever stopped. Cloudflare's own timer asks for it, and so does whoever opens the page. */
   async wake() { if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now()); }
 
   async alarm() {
@@ -31,7 +31,7 @@ export class Radar extends DurableObject {
   confirm(path, query) { return path === this.collector.secret.path ? this.collector.confirm(new URLSearchParams(query)) : null; }
   notice(path, body, signature) { return path === this.collector.secret.path && this.collector.notice(body, signature); }
   live() { return this.collector.live(); }
-  report() { return this.collector.report(); }
+  async report() { await this.wake(); return this.collector.report(); }
 }
 
 const json = (value) => Response.json(value, { headers: { 'Cache-Control': 'public, max-age=30', 'X-Content-Type-Options': 'nosniff' } });
