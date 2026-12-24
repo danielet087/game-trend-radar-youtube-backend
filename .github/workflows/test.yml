@@ -22,3 +22,16 @@ jobs:
       - run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - run: python -m pytest -q
       - run: bash -n scripts/publish_frontend.sh
+  # Temporary, on this branch only: says whether the keys exist. No value is
+  # read, no API is called and nothing is published.
+  keys:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Say which keys are set
+        env:
+          HAS_YOUTUBE: ${{ secrets.YOUTUBE_API_KEY != '' }}
+          HAS_DATABASE: ${{ secrets.TURSO_DATABASE_URL != '' && secrets.TURSO_AUTH_TOKEN != '' }}
+        run: |
+          echo "YOUTUBE_API_KEY set: $HAS_YOUTUBE"
+          echo "Database credentials set: $HAS_DATABASE"
