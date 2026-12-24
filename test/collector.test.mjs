@@ -53,6 +53,11 @@ test('a stream is followed from the notice to the replay', async () => {
   await it.run(DAY / MINUTE);
   assert.equal(it.stream(id).views, 7000);
   assert.equal(it.collector.open.has(id), false);
+
+  const before = it.stream(id), day = it.collector.day.over;
+  await it.tell(id);  // its title was changed afterwards
+  await it.run(3);
+  assert.deepEqual([it.stream(id), it.collector.day.over], [before, day], 'counted once only');
 });
 
 test('a lost notice is made up for by reading the channel, and counted', async () => {
@@ -76,12 +81,35 @@ test('a scheduled stream is asked about from its time on', async () => {
   assert.ok(it.stream(id).seenLive - (scheduled + 4 * MINUTE) <= 2 * MINUTE, 'noticed within two minutes without a notice');
 });
 
+test('a notice that is ahead of the API: the start is still noticed', async () => {
+  const it = world();
+  await it.run(2); it.confirm(); await it.run(3);
+  const start = it.clock.now + 90_000, id = it.youtube.put(video(1), { channel: channel(1), title: '提早開', scheduled: it.clock.now + 5 * HOUR, start, end: start + HOUR });
+  await it.tell(id);
+  await it.run(4);
+  assert.deepEqual([it.stream(id).state, it.stream(id).how], ['live', 'push']);
+});
+
+test('the first reading of a channel takes in its last streams without following them', async () => {
+  const it = world({ listed: [channel(1), channel(2)] }), { youtube, clock } = it;
+  youtube.closed.add(channel(2));
+  for (let n = 0; n < 8; n++) youtube.put(video(n), { channel: channel(1), title: `第${n}天`, made: clock.now - (n + 2) * DAY, start: clock.now - (n + 2) * DAY, end: clock.now - (n + 2) * DAY + HOUR });
+  await it.run(30);
+  assert.equal(it.sql.exec('SELECT * FROM streams').toArray().length, 8);
+  assert.equal(it.collector.open.size, 0);
+  assert.equal(it.collector.channels.get(channel(1)).starts.length, 8, 'the hours it usually starts at are known at once');
+  assert.ok(youtube.asked.filter(({ query }) => query.get('playlistId') === `UU${channel(2).slice(2)}`).length <= 3, 'a closed channel is not asked again and again');
+  assert.equal(it.collector.report().error, null);
+});
+
 test('searching for a game finds a channel nobody listed, which is told on from then on', async () => {
-  const it = world({ at: Date.parse('2026-12-24T19:55:00+08:00') }), { youtube, clock } = it, start = clock.now;
+  const it = world({ at: Date.parse('2026-12-24T17:00:00+08:00') }), { youtube, clock } = it, start = clock.now;
+  const searches = () => youtube.asked.filter(({ method }) => method === 'search').length;
   const good = youtube.put(video(1), { channel: channel(7), title: '酒鬼女神的酒詭 & 新手上路', start, end: start + 3 * HOUR });
   const japanese = youtube.put(video(2), { channel: channel(8), title: 'Pukey Goddess やってみる', start, end: start + 3 * HOUR });
   const news = youtube.put(video(3), { channel: channel(9), title: '24小時新聞直播', category: '25', start, end: start + 30 * DAY });
   await it.run(12);
+  assert.equal(searches(), 2, 'at once on the very first day: the game, and the most watched');
   assert.ok(youtube.asked.some(({ method, query }) => method === 'search' && query.get('q')?.includes('酒鬼女神的酒詭')));
   assert.equal(it.stream(good).title, '酒鬼女神的酒詭 & 新手上路');
   assert.deepEqual([...it.collector.channels.keys()].sort(), [channel(1), channel(7)].sort());
@@ -89,8 +117,10 @@ test('searching for a game finds a channel nobody listed, which is told on from 
   assert.equal(it.stream(news), undefined);
   assert.ok(youtube.subscriptions.has(channel(7)), 'YouTube is asked to tell us of its next start');
   assert.equal(it.collector.report().today.search[youtube.asked.find(({ query }) => query.get('q'))?.query.get('q').startsWith('"') ? 'any' : 'one'].named >= 1, true);
-  await it.run(30);
-  assert.equal(youtube.asked.filter(({ method }) => method === 'search').length, 2, 'the game once, and the most watched once');
+  await it.run(167);
+  assert.equal(searches(), 2, 'until 19:59');
+  await it.run(5);
+  assert.equal(searches(), 4, 'and again at 20:00');
 });
 
 test('no more is asked of YouTube and of Cloudflare than the free allowance', async () => {
@@ -126,15 +156,18 @@ test('out of quota: it rests until the next day in California, and says so', asy
   assert.ok(it.collector.report().past.length === 1 && it.collector.report().today.units > 0);
 });
 
-test('a wrong key is tried again every ten minutes; the reason is told, the key is not', async () => {
+test('a wrong key is tried again every other minute; the reason is told, the key is not', async () => {
   const it = world({ key: 'very-secret' }), { youtube } = it;
   await it.run(5);
   youtube.broken = { status: 400, code: 400, errors: [{ reason: 'badRequest' }], details: [{ reason: 'API_KEY_INVALID' }] };
-  await it.run(70);
+  await it.run(12);
   const report = it.collector.report();
-  assert.match(report.problems[0], /^YouTube 有 \d+ 分鐘沒給資料：YouTube 400 badRequest API_KEY_INVALID$/);
+  assert.deepEqual(report.problems, ['YouTube 不收這把鑰匙：YouTube 400 badRequest API_KEY_INVALID']);
   assert.ok(!JSON.stringify(report).includes('very-secret'));
   assert.ok(!youtube.asked.some(({ query }) => String(query).includes('very-secret')), 'the key is in no address');
+  const asked = youtube.asked.length;
+  await it.run(20);
+  assert.ok(youtube.asked.length - asked <= 14, `${youtube.asked.length - asked} requests in 20 minutes`);
   youtube.broken = null;
   await it.run(11);
   assert.deepEqual(it.collector.report().problems, []);
@@ -205,15 +238,28 @@ test('the public report holds no titles, names or ids', async () => {
   for (const word of [video(1), channel(7), '首玩', '酒鬼', 'steam:', it.collector.secret.path, it.collector.secret.hub]) assert.ok(!report.includes(word), word);
 });
 
-test('when it stopped, or YouTube no longer tells us of starts, the report says so', async () => {
-  const it = world({ listed: Array.from({ length: 150 }, (_, n) => channel(n)) }), { youtube, clock } = it;
-  await it.run(30); it.confirm();
-  const id = youtube.put(video(1), { channel: channel(1), title: '開台', start: clock.now, end: clock.now + HOUR });
-  await it.tell(id);
-  await it.run(13 * 60);
-  assert.deepEqual(it.collector.report().problems, ['有 13 小時沒收到開台通知']);
+test('when something stops, the report says so', async () => {
+  const it = world(), { youtube, clock } = it, problems = () => it.collector.report().problems;
+  assert.deepEqual(problems(), ['還沒開始收，等 5 分鐘再看']);
+  await it.run(12 * 60 - 1);
+  assert.deepEqual(problems(), []);
+  await it.run(2);
+  assert.deepEqual(problems(), ['有 12 小時沒收到開台通知'], 'also when none has ever come');
+  it.confirm();
+  await it.tell(youtube.put(video(1), { channel: channel(1), title: '開台', start: clock.now, end: clock.now + HOUR }));
+  await it.run(1);
+  assert.deepEqual(problems(), []);
+  youtube.broken = { status: 503, code: 503, errors: [{ reason: 'backendError' }] };
+  await it.run(70);
+  assert.match(problems()[0], /^YouTube 有 \d+ 分鐘沒給資料：YouTube 503 backendError$/);
+  youtube.broken = null;
+  await it.run(12);
+  assert.deepEqual(problems(), []);
+  it.collector.site = async () => { throw new Error('site 503'); };
+  for (const name of ['begun', 'namesAt']) it.collector.status[name] -= 3 * DAY;
+  assert.deepEqual(problems(), ['超過 3 天讀不到雷達的遊戲名單']);
   clock.now += 90 * MINUTE;
-  assert.deepEqual(it.collector.report().problems, ['收集程式停了 91 分鐘']);
+  assert.deepEqual(problems(), ['收集程式停了 91 分鐘']);
 });
 
 test('small rules', () => {

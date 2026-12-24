@@ -10,15 +10,15 @@ const iso = (at) => (at ? new Date(at).toISOString() : undefined);
 
 export class FakeYouTube {
   constructor({ now, listed = [], games = [] }) {
-    Object.assign(this, { now, listed, games, videos: new Map(), asked: [], subscriptions: new Map(), broken: null });
+    Object.assign(this, { now, listed, games, videos: new Map(), asked: [], subscriptions: new Map(), broken: null, closed: new Set() });
   }
 
   /** made = when it was put up; start = when it went live; a plain upload has neither start nor scheduled. */
   put(id, facts) { this.videos.set(id, { made: this.now(), title: '', category: '20', viewers: 100, views: 5, ...facts }); return id; }
 
-  fetch = async (address, { body } = {}) => {
+  fetch = async (address, { body, headers } = {}) => {
     const url = new URL(address), query = url.searchParams, method = url.pathname.split('/').pop(), now = this.now();
-    this.asked.push({ host: url.hostname, method, at: now, query });
+    this.asked.push({ host: url.hostname, method, at: now, query, key: new Headers(headers).get('X-Goog-Api-Key') });
     if (url.hostname === 'raw.githubusercontent.com') return answer(['id,name,,YouTube,,,,,status', ...this.listed.map((id) => `x,n,,${id},,,,,Active,,TW`)].join('\n'));
     if (url.hostname === 'pubsubhubbub.appspot.com') {
       const form = new URLSearchParams(await new Response(body).text());
@@ -26,6 +26,7 @@ export class FakeYouTube {
       return new Response(null, { status: 202 });
     }
     if (this.broken) { const { status, ...rest } = this.broken; return answer({ error: rest }, status); }
+    if (method === 'playlistItems' && this.closed.has(`UC${query.get('playlistId').slice(2)}`)) return answer({ error: { errors: [{ reason: 'playlistNotFound' }] } }, 404);
     if (method === 'playlistItems') {
       const items = [...this.videos].filter(([, v]) => v.channel.slice(2) === query.get('playlistId').slice(2) && v.made <= now)
         .sort(([, a], [, b]) => b.made - a.made).slice(0, 10);

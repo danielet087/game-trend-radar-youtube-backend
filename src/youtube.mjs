@@ -4,10 +4,13 @@ const HUB = 'https://pubsubhubbub.appspot.com/subscribe';
 const TOPIC = 'https://www.youtube.com/xml/feeds/videos.xml?channel_id=';
 export const BATCH = 50; // ids per videos.list call; a call costs 1 unit however many it names
 
+/** The reasons YouTube gives when it does not take the key at all. */
+export const BAD_KEY = /API_KEY|keyInvalid|SERVICE_DISABLED|accessNotConfigured/;
+
 export class ApiError extends Error {
   constructor(status, reasons) { super(`YouTube ${status} ${reasons}`.trim()); this.status = status; this.reasons = reasons; }
   get quota() { return /quotaExceeded|dailyLimitExceeded/.test(this.reasons); }
-  get key() { return /API_KEY|keyInvalid|SERVICE_DISABLED|accessNotConfigured/.test(this.reasons); }
+  get key() { return BAD_KEY.test(this.reasons); }
 }
 
 async function call(fetch, key, method, params) {
@@ -28,13 +31,14 @@ async function call(fetch, key, method, params) {
 const time = (value) => (value ? Date.parse(value) : null);
 
 export async function lookUp(fetch, key, ids) {
-  const items = await call(fetch, key, 'videos', { part: 'snippet,liveStreamingDetails,statistics', id: ids.join(','),
+  const items = await call(fetch, key, 'videos', { part: 'snippet,contentDetails,liveStreamingDetails,statistics', id: ids.join(','),
     fields: 'items(id,snippet(channelId,channelTitle,title,description,tags,categoryId,defaultLanguage,defaultAudioLanguage),'
-      + 'liveStreamingDetails(scheduledStartTime,actualStartTime,actualEndTime,concurrentViewers),statistics(viewCount))' });
-  return new Map(items.map(({ id, snippet = {}, liveStreamingDetails: live, statistics = {} }) => [id, {
+      + 'contentDetails(duration),liveStreamingDetails(scheduledStartTime,actualStartTime,actualEndTime,concurrentViewers),statistics(viewCount))' });
+  return new Map(items.map(({ id, snippet = {}, contentDetails, liveStreamingDetails: live, statistics = {} }) => [id, {
     channel: snippet.channelId, channelTitle: snippet.channelTitle, title: snippet.title || '',
     about: (snippet.description || '').slice(0, 500), tags: (snippet.tags || []).slice(0, 30), category: snippet.categoryId,
     language: snippet.defaultAudioLanguage || snippet.defaultLanguage || null,
+    duration: contentDetails?.duration,  // a premiere is a stream too in YouTube's eyes, but one with a length from the start
     state: !live ? 'video' : live.actualEndTime ? 'ended' : live.actualStartTime ? 'live' : 'upcoming',
     scheduled: time(live?.scheduledStartTime), started: time(live?.actualStartTime), ended: time(live?.actualEndTime),
     viewers: live?.concurrentViewers === undefined ? null : Number(live.concurrentViewers),
@@ -42,10 +46,10 @@ export async function lookUp(fetch, key, ids) {
   }]));
 }
 
-/** The newest uploads of a channel, live streams included. Costs 1 unit. */
+/** The newest uploads of a channel, live streams included. Costs 1 unit. A channel that is closed or empty has none. */
 export async function newest(fetch, key, channel) {
   const items = await call(fetch, key, 'playlistItems', { part: 'contentDetails', playlistId: 'UU' + channel.slice(2), maxResults: 10,
-    fields: 'items(contentDetails(videoId,videoPublishedAt))' });
+    fields: 'items(contentDetails(videoId,videoPublishedAt))' }).catch((error) => { if (error.status === 404) return []; throw error; });
   return items.map((item) => ({ id: item.contentDetails.videoId, at: time(item.contentDetails.videoPublishedAt) }));
 }
 

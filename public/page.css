@@ -1,6 +1,6 @@
 :root{--paper:#fffaf0;--ink:#202c46;--muted:#616d82;--blue:#4057d6;--line:#e2dfd6;--card:#fff;--bad:#a8243b}
 *{box-sizing:border-box}
-body{margin:0 auto;padding:0 16px 48px;max-width:760px;background:var(--paper);color:var(--ink);font:16px/1.6 "Noto Sans TC",sans-serif;overflow-wrap:anywhere}
+body{margin:0 auto;padding:0 16px 48px;max-width:760px;background:var(--paper);color:var(--ink);font:16px/1.6 system-ui,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;overflow-wrap:anywhere}
 a{color:var(--blue)}
 header{padding:20px 0 8px}
 h1{margin:0;font-size:28px;line-height:1.25;font-weight:900}
@@ -24,6 +24,6 @@ summary{padding:14px 16px;font-weight:700;cursor:pointer}
 dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:0;padding:0 16px 16px}
 dt{color:var(--muted)}
 dd{margin:0;font-variant-numeric:tabular-nums}
-.none{padding:28px 0;text-align:center;color:var(--muted)}
+main p{padding:28px 0;text-align:center;color:var(--muted)}
 footer{margin:28px 0 0;font-size:14px;color:var(--muted)}
 footer p{margin:0 0 8px}
