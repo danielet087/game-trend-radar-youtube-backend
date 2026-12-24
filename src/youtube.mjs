@@ -25,13 +25,13 @@ async function call(fetch, key, method, params) {
     const { errors = [], details = [] } = body.error || {};
     throw new ApiError(response.status, [...errors, ...details].map((entry) => entry.reason).filter(Boolean).join(' '));
   }
-  return body.items || [];
+  return body;
 }
 
 const time = (value) => (value ? Date.parse(value) : null);
 
 export async function lookUp(fetch, key, ids) {
-  const items = await call(fetch, key, 'videos', { part: 'snippet,contentDetails,liveStreamingDetails,statistics', id: ids.join(','),
+  const { items = [] } = await call(fetch, key, 'videos', { part: 'snippet,contentDetails,liveStreamingDetails,statistics', id: ids.join(','),
     fields: 'items(id,snippet(channelId,channelTitle,title,description,tags,categoryId,defaultLanguage,defaultAudioLanguage),'
       + 'contentDetails(duration),liveStreamingDetails(scheduledStartTime,actualStartTime,actualEndTime,concurrentViewers),statistics(viewCount))' });
   return new Map(items.map(({ id, snippet = {}, contentDetails, liveStreamingDetails: live, statistics = {} }) => [id, {
@@ -48,16 +48,22 @@ export async function lookUp(fetch, key, ids) {
 
 /** The newest uploads of a channel, live streams included. Costs 1 unit. A channel that is closed or empty has none. */
 export async function newest(fetch, key, channel) {
-  const items = await call(fetch, key, 'playlistItems', { part: 'contentDetails', playlistId: 'UU' + channel.slice(2), maxResults: 10,
-    fields: 'items(contentDetails(videoId,videoPublishedAt))' }).catch((error) => { if (error.status === 404) return []; throw error; });
+  const { items = [] } = await call(fetch, key, 'playlistItems', { part: 'contentDetails', playlistId: 'UU' + channel.slice(2), maxResults: 10,
+    fields: 'items(contentDetails(videoId,videoPublishedAt))' }).catch((error) => { if (error.status === 404) return {}; throw error; });
   return items.map((item) => ({ id: item.contentDetails.videoId, at: time(item.contentDetails.videoPublishedAt) }));
 }
 
-/** One of the 100 searches a day: live streams only, at most 50. */
+/** How many public videos each channel has, live streams included. 50 channels cost 1 unit. */
+export async function videoCounts(fetch, key, channels) {
+  const { items = [] } = await call(fetch, key, 'channels', { part: 'statistics', id: channels.join(','), maxResults: BATCH, fields: 'items(id,statistics(videoCount))' });
+  return new Map(items.filter(({ statistics }) => statistics?.videoCount).map(({ id, statistics }) => [id, Number(statistics.videoCount)]));
+}
+
+/** One of the 100 searches a day: live streams only, 50 at most, and the token that asks for the next 50. */
 export async function search(fetch, key, params) {
-  const items = await call(fetch, key, 'search', { part: 'snippet', type: 'video', eventType: 'live', maxResults: BATCH, ...params,
-    fields: 'items(id(videoId),snippet(channelId,title))' });
-  return items.filter((item) => item.id?.videoId).map(({ id, snippet }) => ({ id: id.videoId, channel: snippet.channelId, title: unescape(snippet.title) }));
+  const { items = [], nextPageToken: next } = await call(fetch, key, 'search', { part: 'snippet', type: 'video', eventType: 'live', maxResults: BATCH, ...params,
+    fields: 'nextPageToken,items(id(videoId),snippet(channelId,title))' });
+  return { next, found: items.filter((item) => item.id?.videoId).map(({ id, snippet }) => ({ id: id.videoId, channel: snippet.channelId, title: unescape(snippet.title) })) };
 }
 
 /** Titles in search results come with HTML's codes in them. */
