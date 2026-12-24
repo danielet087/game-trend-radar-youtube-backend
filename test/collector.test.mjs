@@ -81,6 +81,18 @@ test('a scheduled stream is asked about from its time on', async () => {
   assert.ok(it.stream(id).seenLive - (scheduled + 4 * MINUTE) <= 2 * MINUTE, 'noticed within two minutes without a notice');
 });
 
+test('a stream without a set time is waited for, less and less often', async () => {
+  const it = world(), { youtube, clock } = it;
+  await it.run(2); it.confirm(); await it.run(3);
+  const start = clock.now + 10 * HOUR, id = youtube.put(video(1), { channel: channel(1), title: '隨時會開', scheduled: null, start, end: start + 3 * HOUR });
+  await it.tell(id);
+  await it.run(10 * 60);
+  assert.equal(it.stream(id).state, 'upcoming');
+  assert.ok(it.collector.open.get(id).looks < 60, `${it.collector.open.get(id).looks} looks in 10 hours`);
+  await it.run(60);
+  assert.equal(it.stream(id).state, 'live');
+});
+
 test('a notice that is ahead of the API: the start is still noticed', async () => {
   const it = world();
   await it.run(2); it.confirm(); await it.run(3);
@@ -242,7 +254,7 @@ test('the public report holds no titles, names or ids', async () => {
 
 test('when something stops, the report says so', async () => {
   const it = world(), { youtube, clock } = it, problems = () => it.collector.report().problems;
-  assert.deepEqual(problems(), ['還沒開始收，等 5 分鐘再看']);
+  assert.deepEqual(problems(), ['正要開始收，等 1 分鐘']);
   await it.run(12 * 60 - 1);
   assert.deepEqual(problems(), []);
   await it.run(2);

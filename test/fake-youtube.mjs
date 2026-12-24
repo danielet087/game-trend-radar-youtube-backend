@@ -13,7 +13,7 @@ export class FakeYouTube {
     Object.assign(this, { now, listed, games, videos: new Map(), asked: [], subscriptions: new Map(), broken: null, closed: new Set() });
   }
 
-  /** made = when it was put up; start = when it went live; a plain upload has neither start nor scheduled. */
+  /** made = when it was put up; start = when it went live; a plain upload has neither start nor scheduled. scheduled: null = a stream without a set time. */
   put(id, facts) { this.videos.set(id, { made: this.now(), title: '', category: '20', viewers: 100, views: 5, ...facts }); return id; }
 
   fetch = async (address, { body, headers } = {}) => {
@@ -43,7 +43,7 @@ export class FakeYouTube {
   resource(id, now) {
     const { channel: channelId, title, category, language, scheduled, start, end, viewers, views } = this.videos.get(id), live = start <= now && !(end <= now);
     return { id, snippet: { channelId, channelTitle: `name of ${channelId}`, title, categoryId: category, defaultAudioLanguage: language },
-      ...(start || scheduled) && { liveStreamingDetails: { scheduledStartTime: iso(scheduled || start), actualStartTime: start <= now ? iso(start) : undefined,
+      ...(start || scheduled) && { liveStreamingDetails: { scheduledStartTime: scheduled === null ? undefined : iso(scheduled || start), actualStartTime: start <= now ? iso(start) : undefined,
         actualEndTime: end <= now ? iso(end) : undefined, concurrentViewers: live && viewers !== null ? String(viewers) : undefined } },
       statistics: { viewCount: String(views) } };
   }

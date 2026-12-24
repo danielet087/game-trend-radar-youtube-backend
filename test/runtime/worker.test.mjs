@@ -30,8 +30,8 @@ test('from the clock to the page, and nothing is lost when Cloudflare moves it',
   assert.match(await page.text(), /<title>現在誰在 YouTube 開台/);
   assert.match(page.headers.get('Content-Security-Policy'), /default-src 'none'/);
   assert.equal((await server.fetch('/nothing-here')).status, 404);
-  assert.deepEqual((await get('/status')).problems, ['還沒開始收，等 5 分鐘再看']);
-
+  assert.deepEqual((await get('/status')).problems, ['正要開始收，等 1 分鐘']);
+  // Opening the page has started the clock; Cloudflare's timer changes nothing about that.
   await server.getWorker().scheduled({ cron: '*/5 * * * *', scheduledTime: new Date() });
   const asked = await wait('the first minute', () => youtube.subscriptions.get(channel(1)), 15);
   const callback = new URL(asked['hub.callback']);

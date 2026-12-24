@@ -29,7 +29,7 @@ const ASK = {
 
 /** When to ask again about a stream that has not started: from its time on, often at first. Notices report changes before that. */
 export function nextCheck(now, scheduled) {
-  const late = now - (scheduled ?? now);
+  const late = now - scheduled;
   if (late < 0) return Math.min(scheduled + MINUTE, now + 12 * HOUR);
   return now + (late < 15 * MINUTE ? MINUTE : late < HOUR ? 5 * MINUTE : late < DAY ? 30 * MINUTE : 12 * HOUR);
 }
@@ -119,14 +119,14 @@ export class Collector {
   async tick() {
     const now = this.now(), { day, minutesLeft } = quotaDay(now);
     if (!this.key) { this.status.tickAt = now; this.save('status', this.status); return; }
+    const steps = ['empty', 'readList', 'readNames', 'renew'];
     if (this.day?.day !== day) {
       if (this.day) this.sql.exec('INSERT OR REPLACE INTO days VALUES (?, ?)', this.day.day, JSON.stringify(this.day));
       this.day = { day, units: 0, searches: 0 };
-      this.forget(now);
+      steps.unshift('forget');
     }
     this.minutesLeft = minutesLeft;
     this.status.begun ||= now;
-    const steps = ['empty', 'readList', 'readNames', 'renew'];
     if (now >= this.status.pausedUntil) steps.push('plan', 'searchGames', 'sweep', 'look');
     steps.push('store');
     for (const step of steps) {
@@ -169,7 +169,7 @@ export class Collector {
   follow(id, how, now) {
     const entry = this.open.get(id);
     // A stream we already saw end is left alone: changing its title afterwards brings a notice too.
-    if (!entry && !this.over(id)) this.open.set(id, { due: now, how, looks: 0 });
+    if (!entry && !this.over(id)) this.open.set(id, { due: now, how, looks: 0, found: now });
     else if (entry && entry.state !== 'live' && entry.state !== 'ended') Object.assign(entry, { due: now, how });
     return this.open.get(id);
   }
@@ -328,10 +328,11 @@ export class Collector {
     const before = entry.state;
     entry.state = video.state;
     if (video.state === 'upcoming') {
-      if (now - video.scheduled > KEEP) { this.close(id, entry, video); return; }  // a room nobody will ever open
+      const expected = video.scheduled ?? entry.found;
+      if (now - expected > KEEP) { this.close(id, entry, video); return; }  // a room nobody will ever open
       // A notice can be a moment ahead of the API, so after one it is asked about once more.
       if (now - (entry.pushed?.at(-1) ?? 0) < 2 * MINUTE) entry.due = now + 2 * MINUTE;
-      else Object.assign(entry, { due: nextCheck(now, video.scheduled), how: 'timer' });
+      else Object.assign(entry, { due: nextCheck(now, expected), how: 'timer' });
     }
     if (video.state === 'live') {
       // Everything live is asked about at the same minutes, 50 to a call; less often when the day's units run short.
@@ -431,7 +432,7 @@ export class Collector {
     const now = this.now(), { begun, tickAt, namesAt, lastOk, lastPush, pausedUntil, error } = this.status;
     const minutes = (at) => Math.round((now - at) / MINUTE), quiet = Math.floor((now - Math.max(lastPush, begun)) / HOUR);
     if (!this.key) return ['還沒有放 YouTube 鑰匙（YOUTUBE_API_KEY）'];
-    if (!begun) return ['還沒開始收，等 5 分鐘再看'];
+    if (!begun) return ['正要開始收，等 1 分鐘'];
     if (now - tickAt > HOUR) return [`收集程式停了 ${minutes(tickAt)} 分鐘`];
     const found = [];
     if (BAD_KEY.test(error)) found.push(`YouTube 不收這把鑰匙：${error}`);
