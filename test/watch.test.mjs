@@ -4,15 +4,15 @@ import { watch } from '../scripts/watch.mjs';
 
 const env = { GITHUB_API_URL: 'https://api.test', GITHUB_REPOSITORY: 'owner/repo', GITHUB_REPOSITORY_OWNER: 'owner', GITHUB_TOKEN: 'secret-token' };
 
-/** One hourly look; `answer` is what the collector's address gives, `issues` what is open on GitHub. */
-async function look(answer, issues = []) {
-  const sent = [], lines = [];
+/** One hourly look; `answer` is what the collector's address gives, `issues` what is open on GitHub, `refuse` a method it fails on. */
+async function look(answer, issues = [], { refuse, sent = [] } = {}) {
+  const lines = [];
   const fetch = async (address, { method = 'GET', body, headers } = {}) => {
     if (address.endsWith('/status')) return answer();
     assert.equal(headers.Authorization, 'Bearer secret-token');
     if (method === 'GET') return Response.json(issues);
     sent.push([method, new URL(address).pathname, JSON.parse(body)]);
-    return Response.json({});
+    return method === refuse ? new Response('', { status: 502 }) : Response.json({});
   };
   await watch({ fetch, env, sleep: async () => {}, log: (line) => lines.push(line) });
   return { sent, text: lines.join('\n') };
@@ -34,7 +34,13 @@ test('all well: nothing is written, and an open issue is closed', async () => {
   assert.match(quiet.text, /"channels": 2214[^]*一切正常/);
   assert.ok(!quiet.text.includes('secret-token'));
   assert.deepEqual((await look(says([]), [{ ...ours, number: 3, user: { type: 'User' } }, ours])).sent.map(([method, path]) => [method, path]),
-    [['POST', '/repos/owner/repo/issues/7/comments'], ['PATCH', '/repos/owner/repo/issues/7']]);
+    [['PATCH', '/repos/owner/repo/issues/7'], ['POST', '/repos/owner/repo/issues/7/comments']]);
+});
+
+test('an issue that could not be closed gets no comment, so the next hour does not repeat it', async () => {
+  const sent = [];
+  await assert.rejects(look(says([]), [ours], { refuse: 'PATCH', sent }), /GitHub 502 PATCH/);
+  assert.deepEqual(sent.map(([method]) => method), ['PATCH']);
 });
 
 test('an address that does not answer is a problem, one that was never connected is not', async () => {
