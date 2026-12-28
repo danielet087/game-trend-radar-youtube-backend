@@ -1,5 +1,6 @@
-// Once an hour: is the collector still running? If not, it opens one issue in the owner's name, and GitHub mails him.
-// The issue closes by itself when all is well again. Everything printed here is public: only our own workings.
+// Once an hour, started from game-trend-radar-twitch-backend: is the collector still running? If not, it opens one issue
+// there in the owner's name, and GitHub mails him. The issue closes by itself when all is well again. Without a token it
+// only prints. Everything printed here is public: only our own workings.
 import { fileURLToPath } from 'node:url';
 
 const PAGE = 'https://game-trend-radar-youtube-backend.gametrend.workers.dev';
@@ -26,6 +27,7 @@ export async function watch({ fetch = globalThis.fetch, sleep = (ms) => new Prom
   const { problems, ...rest } = found;
   log(JSON.stringify(rest, null, 1));
   log(problems.length ? problems.join('\n') : '一切正常');
+  if (!env.GITHUB_TOKEN) return;
 
   const github = async (path, method = 'GET', body) => {
     const response = await fetch(`${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/issues${path}`, { method, body: body && JSON.stringify(body),

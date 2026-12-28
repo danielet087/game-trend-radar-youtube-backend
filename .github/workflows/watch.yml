@@ -1,15 +1,11 @@
-name: Watch the collector
-on:
-  schedule:
-    - cron: '23 * * * *'
-  workflow_dispatch:
+name: Look at the collector
+# By hand only, and it only prints. The hourly look, which writes to the owner, runs in game-trend-radar-twitch-backend
+# (radar-watchdog.yml): GitHub's own schedule came round only every four to eight hours.
+on: workflow_dispatch
 permissions:
   contents: read
-  issues: write
-concurrency:
-  group: watch
 jobs:
-  watch:
+  look:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -20,5 +16,3 @@ jobs:
         with:
           node-version: '24'
       - run: node scripts/watch.mjs
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
