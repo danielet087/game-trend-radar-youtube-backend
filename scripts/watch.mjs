@@ -39,8 +39,9 @@ export async function watch({ fetch = globalThis.fetch, sleep = (ms) => new Prom
       body: `${problems.map((problem) => `- ${problem}`).join('\n')}\n\n現在的狀況：${PAGE}\n\n恢復正常後，這一張會自己關掉。` });
   }
   if (!problems.length && open) {
-    await github(`/${open.number}/comments`, 'POST', { body: '恢復正常了。' });
+    // Closed first: were it the other way round, a failure to close would bring the same comment again every hour.
     await github(`/${open.number}`, 'PATCH', { state: 'closed' });
+    await github(`/${open.number}/comments`, 'POST', { body: '恢復正常了。' });
   }
 }
 
