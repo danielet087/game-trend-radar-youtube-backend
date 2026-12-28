@@ -35,9 +35,9 @@ YouTube 的網站上有遊戲分類，但官方給程式讀的資料只寫到「
 | `src/youtube.mjs` | 跟 YouTube 說話 |
 | `src/names.mjs` | 從標題認出遊戲 |
 | `public/` | 「現在誰在開」那一頁 |
-| `scripts/watch.mjs` | 每小時看一次有沒有停（GitHub 執行） |
+| `scripts/watch.mjs` | 每小時看一次有沒有停（由 `game-trend-radar-twitch-backend` 執行） |
 
-**停掉的時候**：GitHub 每小時看一次 `/status`。停超過 1 小時、鑰匙被拒絕，或很久沒收到通知，就開一張 issue 給擁有者，GitHub 會寄信；恢復後自己關掉。這個程式庫 60 天沒有新的提交時，GitHub 會停掉這個排程，到 Actions 頁按一下就會恢復。
+**停掉的時候**：網站的健康檢查（`game-trend-radar-twitch-backend` 的 `radar-watchdog.yml`）每小時順便看一次 `/status`。停超過 1 小時、鑰匙被拒絕，或很久沒收到通知，就在那個程式庫開一張 issue 給擁有者，GitHub 會寄信；恢復後自己關掉。不放在這裡，是因為 GitHub 自己的定時實際隔 4 到 8 小時才跑一次。要馬上看，到 Actions 手動跑 `Look at the collector`，它只印出來，不開單。
 
 ## 測試
 
